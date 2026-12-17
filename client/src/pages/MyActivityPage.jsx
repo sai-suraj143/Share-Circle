@@ -1,24 +1,16 @@
 import { useState } from 'react';
-import { Calendar, MapPin, LogIn, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Calendar, MapPin, LogIn, AlertCircle, CheckCircle2, BellRing } from 'lucide-react';
 import { api } from '../api/client';
 import { StatusBadge } from '../components/StatusBadge';
 import { ResourceCard } from '../components/ResourceCard';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { formatUtcDate, getDueReminderMeta } from '../utils/borrowHelpers';
 
 const TABS = [
   { id: 'borrowings', label: 'My Borrowings' },
   { id: 'incoming', label: 'Incoming Requests' },
   { id: 'listings', label: 'My Listings' },
 ];
-
-function formatDate(dateStr) {
-  if (!dateStr) return '';
-  return new Date(dateStr).toLocaleDateString('en-IN', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
-}
 
 export function MyActivityPage({
   user,
@@ -32,6 +24,7 @@ export function MyActivityPage({
   const [busyId, setBusyId] = useState(null);
   const [actionError, setActionError] = useState('');
   const [actionNotice, setActionNotice] = useState('');
+  const [confirmAction, setConfirmAction] = useState(null);
 
   if (!user) {
     return (
@@ -72,6 +65,7 @@ export function MyActivityPage({
       setActionError(err.message || 'Could not update request status.');
     } finally {
       setBusyId(null);
+      setConfirmAction(null);
     }
   };
 
@@ -161,68 +155,91 @@ export function MyActivityPage({
               You have not requested any campus resources yet.
             </p>
           ) : (
-            activity.myBorrowings.map((req) => (
-              <article
-                key={req.id}
-                className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:flex-row sm:items-center"
-              >
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-600">
-                      {req.resource?.category}
-                    </span>
-                    <StatusBadge status={req.status} />
+            activity.myBorrowings.map((req) => {
+              const reminder = getDueReminderMeta(req);
+              return (
+                <article
+                  key={req.id}
+                  className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:flex-row sm:items-center"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-600">
+                        {req.resource?.category}
+                      </span>
+                      <StatusBadge status={req.status} />
+                      {reminder && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${reminder.classes}`}
+                        >
+                          <BellRing className="h-3 w-3" aria-hidden="true" />
+                          {reminder.label}
+                        </span>
+                      )}
+                    </div>
+                    <h2 className="text-base font-semibold text-slate-900">
+                      {req.resource?.title}
+                    </h2>
+                    {req.note && <p className="text-sm text-slate-600">{req.note}</p>}
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-slate-500">
+                      <span>
+                        Owner: {req.owner?.name} ({req.owner?.department})
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+                        {formatUtcDate(req.startDate)} – Due {formatUtcDate(req.endDate)}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                        {req.resource?.pickupLocation}
+                      </span>
+                    </div>
+                    {req.returnConfirmedAt && (
+                      <p className="text-xs text-slate-500">
+                        Return confirmed on {formatUtcDate(req.returnConfirmedAt)}
+                      </p>
+                    )}
                   </div>
-                  <h2 className="text-base font-semibold text-slate-900">
-                    {req.resource?.title}
-                  </h2>
-                  {req.note && <p className="text-sm text-slate-600">{req.note}</p>}
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-slate-500">
-                    <span>Owner: {req.owner?.name}</span>
-                    <span className="inline-flex items-center gap-1">
-                      <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
-                      {formatDate(req.startDate)} – {formatDate(req.endDate)}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                      {req.resource?.pickupLocation}
-                    </span>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {req.status === 'PENDING' && (
+                      <button
+                        type="button"
+                        disabled={busyId === req.id}
+                        onClick={() =>
+                          handleAction(req.id, 'cancel', 'Borrowing request cancelled.')
+                        }
+                        className="min-h-10 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                      >
+                        {busyId === req.id ? 'Cancelling...' : 'Cancel Request'}
+                      </button>
+                    )}
+
+                    {(req.status === 'ACTIVE' || req.status === 'OVERDUE') && (
+                      <button
+                        type="button"
+                        disabled={busyId === req.id}
+                        onClick={() =>
+                          setConfirmAction({
+                            requestId: req.id,
+                            action: 'request_return',
+                            title: 'Initiate item return?',
+                            description: `Confirm that you are returning "${req.resource?.title}" to ${req.owner?.name}. The owner will need to confirm receipt to complete the transaction.`,
+                            confirmLabel: 'Initiate Return',
+                            busyLabel: 'Initiating...',
+                            successMessage:
+                              'Return initiated. Waiting for owner confirmation.',
+                          })
+                        }
+                        className="min-h-10 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+                      >
+                        Initiate Return
+                      </button>
+                    )}
                   </div>
-                </div>
-
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  {req.status === 'PENDING' && (
-                    <button
-                      type="button"
-                      disabled={busyId === req.id}
-                      onClick={() =>
-                        handleAction(req.id, 'cancel', 'Borrowing request cancelled.')
-                      }
-                      className="min-h-10 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
-                    >
-                      {busyId === req.id ? 'Cancelling...' : 'Cancel Request'}
-                    </button>
-                  )}
-
-                  {(req.status === 'ACTIVE' || req.status === 'OVERDUE') && (
-                    <button
-                      type="button"
-                      disabled={busyId === req.id}
-                      onClick={() =>
-                        handleAction(
-                          req.id,
-                          'request_return',
-                          'Return initiated. Waiting for owner confirmation.',
-                        )
-                      }
-                      className="min-h-10 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
-                    >
-                      {busyId === req.id ? 'Submitting...' : 'Initiate Return'}
-                    </button>
-                  )}
-                </div>
-              </article>
-            ))
+                </article>
+              );
+            })
           )}
         </section>
       )}
@@ -260,9 +277,14 @@ export function MyActivityPage({
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
-                      {formatDate(req.startDate)} – {formatDate(req.endDate)}
+                      {formatUtcDate(req.startDate)} – Due {formatUtcDate(req.endDate)}
                     </span>
                   </div>
+                  {req.returnInitiatedAt && (
+                    <p className="text-xs text-amber-700">
+                      Borrower initiated return on {formatUtcDate(req.returnInitiatedAt)}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -317,15 +339,20 @@ export function MyActivityPage({
                       type="button"
                       disabled={busyId === req.id}
                       onClick={() =>
-                        handleAction(
-                          req.id,
-                          'confirm_return',
-                          'Return confirmed. Transaction completed and item is available.',
-                        )
+                        setConfirmAction({
+                          requestId: req.id,
+                          action: 'confirm_return',
+                          title: 'Confirm return received?',
+                          description: `Confirm that "${req.resource?.title}" has been returned by ${req.borrower?.name}. This marks the transaction COMPLETED and recalculates item availability.`,
+                          confirmLabel: 'Confirm Return',
+                          busyLabel: 'Confirming...',
+                          successMessage:
+                            'Return confirmed. Transaction completed and availability updated.',
+                        })
                       }
                       className="min-h-10 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
                     >
-                      {busyId === req.id ? 'Confirming...' : 'Confirm Return'}
+                      Confirm Return
                     </button>
                   )}
                 </div>
@@ -355,6 +382,28 @@ export function MyActivityPage({
           )}
         </section>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        title={confirmAction?.title || ''}
+        description={confirmAction?.description || ''}
+        confirmLabel={confirmAction?.confirmLabel || 'Confirm'}
+        busyLabel={confirmAction?.busyLabel || 'Updating...'}
+        tone="primary"
+        busy={Boolean(confirmAction && busyId === confirmAction.requestId)}
+        onCancel={() => {
+          if (!busyId) setConfirmAction(null);
+        }}
+        onConfirm={() => {
+          if (confirmAction) {
+            handleAction(
+              confirmAction.requestId,
+              confirmAction.action,
+              confirmAction.successMessage,
+            );
+          }
+        }}
+      />
     </div>
   );
 }

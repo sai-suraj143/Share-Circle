@@ -5,10 +5,13 @@ import {
 import { Resource } from '../models/Resource.js';
 import { ApiError } from '../middleware/errorHandler.js';
 import { isValidObjectId } from '../utils/validators.js';
+import {
+  createNotificationSafe,
+  startOfUtcDay,
+} from '../services/reminderService.js';
 
 function startOfTodayUtc() {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  return startOfUtcDay(new Date());
 }
 
 function parseUtcDateOnly(value) {
@@ -44,6 +47,40 @@ export async function syncOverdueRequests() {
   );
 }
 
+export async function recalculateResourceAvailability(resourceId) {
+  const resource = await Resource.findById(resourceId);
+  if (!resource) return null;
+
+  // Respect owner manual pause
+  if (resource.status === 'unavailable') {
+    return resource;
+  }
+
+  const today = startOfTodayUtc();
+
+  const hasActiveLoan = await BorrowRequest.exists({
+    resource: resource._id,
+    status: { $in: ['ACTIVE', 'RETURN_REQUESTED', 'OVERDUE'] },
+  });
+
+  if (hasActiveLoan) {
+    resource.status = 'borrowed';
+    await resource.save();
+    return resource;
+  }
+
+  const hasCurrentApprovedReservation = await BorrowRequest.exists({
+    resource: resource._id,
+    status: 'APPROVED',
+    startDate: { $lte: today },
+    endDate: { $gte: today },
+  });
+
+  resource.status = hasCurrentApprovedReservation ? 'borrowed' : 'available';
+  await resource.save();
+  return resource;
+}
+
 function serializeRequest(doc) {
   const obj = doc.toObject ? doc.toObject() : doc;
   const resource = obj.resource && typeof obj.resource === 'object' ? obj.resource : null;
@@ -57,8 +94,11 @@ function serializeRequest(doc) {
     endDate: obj.endDate,
     note: obj.note,
     handoverAt: obj.handoverAt,
-    returnRequestedAt: obj.returnRequestedAt,
-    completedAt: obj.completedAt,
+    returnInitiatedAt: obj.returnInitiatedAt || obj.returnRequestedAt || null,
+    returnRequestedAt: obj.returnRequestedAt || obj.returnInitiatedAt || null,
+    returnConfirmedAt: obj.returnConfirmedAt || obj.completedAt || null,
+    completedAt: obj.completedAt || obj.returnConfirmedAt || null,
+    remindersSent: Array.isArray(obj.remindersSent) ? obj.remindersSent : [],
     createdAt: obj.createdAt,
     updatedAt: obj.updatedAt,
     resource: resource
@@ -159,12 +199,10 @@ export async function createBorrowRequest(req, res, next) {
       throw new ApiError(404, 'Resource listing not found.');
     }
 
-    // Rule 1: Users cannot request their own resources
     if (resource.owner.toString() === req.user._id.toString()) {
       throw new ApiError(403, 'You cannot request to borrow your own resource.');
     }
 
-    // Rule: Unavailable listings cannot accept requests
     if (resource.status === 'unavailable') {
       throw new ApiError(
         409,
@@ -178,13 +216,11 @@ export async function createBorrowRequest(req, res, next) {
       throw new ApiError(400, 'Valid startDate and endDate (YYYY-MM-DD) are required.');
     }
 
-    // Rule 3: Past borrowing dates must be rejected
     const today = startOfTodayUtc();
     if (start < today || end < today) {
       throw new ApiError(400, 'Borrowing dates cannot be in the past.');
     }
 
-    // Rule 2: Start date must be strictly before end date
     if (start >= end) {
       throw new ApiError(400, 'Start date must be before end date.');
     }
@@ -197,7 +233,6 @@ export async function createBorrowRequest(req, res, next) {
       );
     }
 
-    // Rule 4: Prevent overlapping approved/active borrowing periods
     const overlap = await findOverlappingBooking(resource._id, start, end);
     if (overlap) {
       throw new ApiError(
@@ -293,7 +328,6 @@ export async function updateBorrowRequestStatus(req, res, next) {
     const isOwner = request.owner.toString() === userId;
     const isBorrower = request.borrower.toString() === userId;
 
-    // Rules 5, 6, 7: Enforce actor permissions strictly
     if (rule.actor === 'owner' && !isOwner) {
       throw new ApiError(403, 'Only the resource owner can perform this action.');
     }
@@ -301,7 +335,6 @@ export async function updateBorrowRequestStatus(req, res, next) {
       throw new ApiError(403, 'Only the borrower can perform this action.');
     }
 
-    // Rule 8: Enforce valid state transitions
     if (!rule.allowedFrom.includes(request.status)) {
       throw new ApiError(
         409,
@@ -315,7 +348,6 @@ export async function updateBorrowRequestStatus(req, res, next) {
         throw new ApiError(409, 'This resource is unavailable and cannot be approved.');
       }
 
-      // Rule 4: Prevent overlapping approved borrowing periods
       const overlap = await findOverlappingBooking(
         request.resource,
         request.startDate,
@@ -332,7 +364,6 @@ export async function updateBorrowRequestStatus(req, res, next) {
       request.status = 'APPROVED';
       await request.save();
 
-      // Auto-reject competing overlapping PENDING requests
       await BorrowRequest.updateMany(
         {
           resource: request.resource,
@@ -343,30 +374,74 @@ export async function updateBorrowRequestStatus(req, res, next) {
         },
         { $set: { status: 'REJECTED' } },
       );
+
+      await recalculateResourceAvailability(request.resource);
     } else if (action === 'handover') {
-      const locked = await Resource.findOneAndUpdate(
-        { _id: request.resource, status: 'available' },
-        { status: 'borrowed' },
-        { new: true },
-      );
-      if (!locked) {
+      const resource = await Resource.findById(request.resource);
+      if (!resource || resource.status === 'unavailable') {
+        throw new ApiError(409, 'Cannot confirm handover while the resource is unavailable.');
+      }
+
+      const otherActive = await BorrowRequest.exists({
+        resource: request.resource,
+        _id: { $ne: request._id },
+        status: { $in: ['ACTIVE', 'RETURN_REQUESTED', 'OVERDUE'] },
+      });
+      if (otherActive) {
         throw new ApiError(
           409,
-          'Cannot confirm handover while the resource is currently checked out.',
+          'Cannot confirm handover while another borrowing is still active.',
         );
       }
+
+      resource.status = 'borrowed';
+      await resource.save();
+
       request.status = 'ACTIVE';
       request.handoverAt = new Date();
       await request.save();
     } else if (action === 'request_return') {
+      const now = new Date();
       request.status = 'RETURN_REQUESTED';
-      request.returnRequestedAt = new Date();
+      request.returnInitiatedAt = now;
+      request.returnRequestedAt = now;
       await request.save();
+
+      const populatedForNotify = await populateRequest(request._id);
+      const itemTitle = populatedForNotify.resource?.title || 'your resource';
+      const borrowerName = populatedForNotify.borrower?.name || 'The borrower';
+
+      await createNotificationSafe({
+        recipient: request.owner,
+        relatedRequest: request._id,
+        relatedResource: request.resource,
+        type: 'RETURN_INITIATED',
+        title: `Return initiated: ${itemTitle}`,
+        message: `${borrowerName} marked "${itemTitle}" as ready for return. Please confirm once you receive it.`,
+        dedupeKey: `${request._id.toString()}:RETURN_INITIATED:${request.owner.toString()}`,
+      });
     } else if (action === 'confirm_return') {
+      const now = new Date();
       request.status = 'COMPLETED';
-      request.completedAt = new Date();
+      request.returnConfirmedAt = now;
+      request.completedAt = now;
       await request.save();
-      await Resource.findByIdAndUpdate(request.resource, { status: 'available' });
+
+      await recalculateResourceAvailability(request.resource);
+
+      const populatedForNotify = await populateRequest(request._id);
+      const itemTitle = populatedForNotify.resource?.title || 'the borrowed resource';
+      const ownerName = populatedForNotify.owner?.name || 'The owner';
+
+      await createNotificationSafe({
+        recipient: request.borrower,
+        relatedRequest: request._id,
+        relatedResource: request.resource,
+        type: 'RETURN_CONFIRMED',
+        title: `Return confirmed: ${itemTitle}`,
+        message: `${ownerName} confirmed the return of "${itemTitle}". This borrowing transaction is now completed.`,
+        dedupeKey: `${request._id.toString()}:RETURN_CONFIRMED:${request.borrower.toString()}`,
+      });
     } else {
       request.status = rule.nextStatus;
       await request.save();

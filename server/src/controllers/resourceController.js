@@ -3,6 +3,7 @@ import {
   BLOCKING_PERIOD_STATUSES,
   BorrowRequest,
 } from '../models/BorrowRequest.js';
+import { Notification } from '../models/Notification.js';
 import { ApiError } from '../middleware/errorHandler.js';
 import {
   escapeRegex,
@@ -255,6 +256,7 @@ export async function deleteResource(req, res, next) {
       );
     }
 
+    await Notification.deleteMany({ relatedResource: existing._id });
     await BorrowRequest.deleteMany({ resource: existing._id });
     await existing.deleteOne();
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Menu, Plus, LogIn, ShieldCheck } from 'lucide-react';
 import { NAV_ITEMS, SidebarContent } from './Sidebar';
+import { NotificationBell } from './NotificationBell';
 
 const PAGE_LABELS = {
   ...Object.fromEntries(NAV_ITEMS.map((item) => [item.id, item.label])),
@@ -12,6 +13,12 @@ export function AppLayout({
   activePage,
   onNavigate,
   user,
+  notifications = [],
+  unreadCount = 0,
+  notificationsLoading = false,
+  notificationsError = '',
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
   onOpenAuth,
   onLogout,
   children,
@@ -97,6 +104,17 @@ export function AppLayout({
           </div>
 
           <div className="flex items-center gap-2.5">
+            {user && (
+              <NotificationBell
+                notifications={notifications}
+                unreadCount={unreadCount}
+                loading={notificationsLoading}
+                error={notificationsError}
+                onMarkRead={onMarkNotificationRead}
+                onMarkAllRead={onMarkAllNotificationsRead}
+              />
+            )}
+
             {user ? (
               <button
                 type="button"

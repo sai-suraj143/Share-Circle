@@ -6,6 +6,8 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = 'Delete',
+  busyLabel = 'Working...',
+  tone = 'danger',
   busy = false,
   onCancel,
   onConfirm,
@@ -38,7 +40,13 @@ export function ConfirmDialog({
       className="m-auto w-[min(26rem,calc(100vw-2rem))] rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-xl"
     >
       <div className="flex items-start gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+        <div
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+            tone === 'primary'
+              ? 'bg-indigo-50 text-indigo-600'
+              : 'bg-rose-50 text-rose-600'
+          }`}
+        >
           <AlertTriangle className="h-5 w-5" aria-hidden="true" />
         </div>
         <div>
@@ -63,9 +71,13 @@ export function ConfirmDialog({
           type="button"
           disabled={busy}
           onClick={onConfirm}
-          className="min-h-10 rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-60"
+          className={`min-h-10 rounded-lg px-4 py-2 text-sm font-medium text-white disabled:opacity-60 ${
+            tone === 'primary'
+              ? 'bg-indigo-600 hover:bg-indigo-700'
+              : 'bg-rose-600 hover:bg-rose-700'
+          }`}
         >
-          {busy ? 'Removing...' : confirmLabel}
+          {busy ? busyLabel : confirmLabel}
         </button>
       </div>
     </dialog>

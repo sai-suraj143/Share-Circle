@@ -62,13 +62,25 @@ const borrowRequestSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    returnInitiatedAt: {
+      type: Date,
+      default: null,
+    },
     returnRequestedAt: {
+      type: Date,
+      default: null,
+    },
+    returnConfirmedAt: {
       type: Date,
       default: null,
     },
     completedAt: {
       type: Date,
       default: null,
+    },
+    remindersSent: {
+      type: [String],
+      default: [],
     },
   },
   { timestamps: true },

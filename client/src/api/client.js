@@ -67,4 +67,10 @@ export const api = {
     request('/api/requests', { method: 'POST', body: payload }),
   updateRequestStatus: (id, action) =>
     request(`/api/requests/${id}/status`, { method: 'PATCH', body: { action } }),
+
+  getNotifications: () => request('/api/notifications'),
+  markNotificationRead: (id) =>
+    request(`/api/notifications/${id}/read`, { method: 'PATCH' }),
+  markAllNotificationsRead: () =>
+    request('/api/notifications/read-all', { method: 'PATCH' }),
 };

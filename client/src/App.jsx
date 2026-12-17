@@ -27,6 +27,31 @@ export default function App() {
   const [editingResource, setEditingResource] = useState(null);
   const [appError, setAppError] = useState('');
 
+  const [notifications, setNotifications] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsError, setNotificationsError] = useState('');
+
+  const refreshNotifications = useCallback(async (activeUser) => {
+    if (!activeUser) {
+      setNotifications([]);
+      setUnreadCount(0);
+      setNotificationsError('');
+      return;
+    }
+    setNotificationsLoading(true);
+    setNotificationsError('');
+    try {
+      const notifRes = await api.getNotifications();
+      setNotifications(notifRes.notifications || []);
+      setUnreadCount(notifRes.unreadCount ?? 0);
+    } catch (err) {
+      setNotificationsError(err.message || 'Could not load notifications.');
+    } finally {
+      setNotificationsLoading(false);
+    }
+  }, []);
+
   const refreshData = useCallback(async (activeUser) => {
     setLoading(true);
     setAppError('');
@@ -46,16 +71,18 @@ export default function App() {
           myBorrowings: actRes.myBorrowings || [],
           incomingRequests: actRes.incomingRequests || [],
         });
+        await refreshNotifications(meRes.user);
       } else {
         setActivity(EMPTY_ACTIVITY);
         setStats(null);
+        await refreshNotifications(null);
       }
     } catch (err) {
       setAppError(err.message || 'Unable to reach ShareCircle API server.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [refreshNotifications]);
 
   useEffect(() => {
     const token = getStoredToken();
@@ -129,12 +156,44 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
+  const handleMarkNotificationRead = async (id) => {
+    setNotificationsError('');
+    try {
+      const res = await api.markNotificationRead(id);
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === id ? res.notification : n)),
+      );
+      setUnreadCount(res.unreadCount ?? 0);
+    } catch (err) {
+      setNotificationsError(err.message || 'Could not mark notification as read.');
+    }
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    setNotificationsError('');
+    try {
+      await api.markAllNotificationsRead();
+      setNotifications((prev) =>
+        prev.map((n) => ({ ...n, isRead: true, readAt: n.readAt || new Date().toISOString() })),
+      );
+      setUnreadCount(0);
+    } catch (err) {
+      setNotificationsError(err.message || 'Could not mark notifications as read.');
+    }
+  };
+
   return (
     <>
       <AppLayout
         activePage={activePage}
         onNavigate={handleNavigate}
         user={user}
+        notifications={notifications}
+        unreadCount={unreadCount}
+        notificationsLoading={notificationsLoading}
+        notificationsError={notificationsError}
+        onMarkNotificationRead={handleMarkNotificationRead}
+        onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
         onOpenAuth={() => setAuthOpen(true)}
         onLogout={handleLogout}
       >
@@ -163,6 +222,7 @@ export default function App() {
             loading={loading}
             onNavigate={handleNavigate}
             onSelectResource={handleSelectResource}
+            onRefresh={() => refreshData(user)}
             onOpenAuth={() => setAuthOpen(true)}
           />
         )}

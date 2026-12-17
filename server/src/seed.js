@@ -4,11 +4,14 @@ import { connectDatabase } from './config/db.js';
 import { User } from './models/User.js';
 import { Resource } from './models/Resource.js';
 import { BorrowRequest } from './models/BorrowRequest.js';
+import { Notification } from './models/Notification.js';
+import { runReminderCheck } from './services/reminderService.js';
 
 export async function seedDatabase() {
   await connectDatabase(process.env.MONGODB_URI);
 
   await Promise.all([
+    Notification.deleteMany({}),
     BorrowRequest.deleteMany({}),
     Resource.deleteMany({}),
     User.deleteMany({}),
@@ -191,7 +194,7 @@ export async function seedDatabase() {
       borrower: aarav._id,
       owner: rohan._id,
       startDate: utcDay(-1),
-      endDate: utcDay(2),
+      endDate: utcDay(1),
       note: 'Needed for capstone presentation in Auditorium 2.',
       status: 'ACTIVE',
       handoverAt: utcDay(-1),
@@ -235,8 +238,10 @@ export async function seedDatabase() {
     },
   ]);
 
+  const reminderSummary = await runReminderCheck();
+
   console.log(
-    `Seeded ${resources.length} resources, 6 verified students, and 5 borrow requests.`,
+    `Seeded ${resources.length} resources, 6 verified students, 5 borrow requests, and ${reminderSummary.generatedCount} reminders.`,
   );
 }
 
